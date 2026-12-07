@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Rust 1.77.2 is the last release that still supports Windows 7 / 8 / 8.1
+      - name: Install Rust 1.77.2
+        run: rustup toolchain install 1.77.2 --profile minimal
+
+      # Pick dependency versions that are compatible with Rust 1.77
+      - name: Generate lockfile (MSRV-aware)
+        if: ${{ hashFiles('Cargo.lock') == '' }}
+        shell: pwsh
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable generate-lockfile
+          (Get-Content Cargo.lock -Raw) -replace '(?m)^version = 4\r?$','version = 3' | Set-Content Cargo.lock -NoNewline
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-1.77.2-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build
+        run: cargo +1.77.2 build --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/yt-lite.exe dist/
+          Copy-Item README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath yt-lite-win.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yt-lite-win
+          path: yt-lite-win.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: yt-lite-win.zip
